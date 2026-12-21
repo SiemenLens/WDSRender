@@ -58,7 +58,7 @@ python app.py
 
 ### 2. Add Remote Worker Nodes (`WDSHelper`) — *Optional*
 **Using the executable:**
-1. Copy `WDSHelper` onto each worker PC and launch it. Like the server `.exe`, it keeps the `.exe` folder clean and stores `helper_workfiles/` and `wdshelper_config.json` in **`%APPDATA%\WDSRender`**. As with WDSServer, if you don't want the C: Drive to be used for storing files, you can change the storing path in the WDSHelper settings.
+1. Copy `WDSHelper` onto each worker PC and launch it. Like the server `.exe`, it keeps the `.exe` folder clean and stores `helper_workfiles/` and `wdshelper_config.json` in **`%APPDATA%\WDSRender`**. As with WDSServer, if you don't want the C: Drive to be used for storing files, you can change the storing path (Workfolder Path) in the WDSHelper settings.
 2. Set a **Node Name**, **Port** (default `9001`), and **Helper Password** (default `1234`).
 3. Click **Start Helper** and copy the **Connect Address** shown at the bottom (e.g. `192.168.1.50:9001`).
 4. In the **WDSRender Web Dashboard**, open **Nodes** → enter the helper's `IP:Port` and password → click **Add**.
