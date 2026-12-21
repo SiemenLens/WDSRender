@@ -1,7 +1,7 @@
 bl_info = {
     "name": "WDSRender",
     "author": "Siemen Lens",
-    "version": (1, 0, 9),
+    "version": (1, 1, 0),
     "blender": (4, 0, 0),
     "location": "3D Viewport > Sidebar > WDSRender Tab",
     "description": "Package, repath assets, and send projects directly to a WDSRender server.",
