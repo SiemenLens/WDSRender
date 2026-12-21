@@ -1,6 +1,6 @@
 # WDSRender
 
-A lightweight distributed Blender render farm coordinator, worker node launcher, web dashboard, and Blender add-on.
+A lightweight distributed Blender render farm , complete with server launcher, worker node launcher, web dashboard, and Blender add-on.
 
 <p align="center"><a href="https://github.com/SiemenLens/WDSRender/releases"><img src="https://img.shields.io/badge/Download_from_releases_here-2563eb?style=flat&logo=github" height="32" alt="Download from releases here"></a></p>
 <p align="center">
