@@ -3,7 +3,7 @@
 A lightweight distributed Blender render farm coordinator, worker node launcher, web dashboard, and Blender add-on.
 
 <p align="center">
-  <img src="assets/dashboard.png" width="850" alt="WDSRender Web Dashboard">
+  <img src="assets/dashboard2.png" width="850" alt="WDSRender Web Dashboard">
 </p>
 
 ## Features
