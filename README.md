@@ -43,7 +43,7 @@ A lightweight distributed Blender render farm coordinator, worker node launcher,
 
 ### 1. Run the Master Server (`WDSServer`)
 **Using the executable:**
-1. Run `WDSServer` anywhere—no files are created next to the `.exe`. All server data (`workfiles/`, `plugins/`, and `wdsserver_config.json`) is stored in **`%APPDATA%\WDSRender`** on Windows. If you don't want WDSRender to use your C: Drive for storing files, you can change the path in the WDSServer settings.
+1. Run `WDSServer` anywhere—no files are created next to the `.exe`. All server data (`workfiles/`, `plugins/`, and `wdsserver_config.json`) is stored in **`%APPDATA%\WDSRender`** on Windows. If you don't want WDSRender to use your `C:` drive for render files, change the **Workfiles Directory** in `WDSServer` (`wdsserver_config.json` and `plugins/` remain in `%APPDATA%\WDSRender`).
 2. Configure **Network Access** (`LAN + Local` for multi-PC rendering), **Port** (default `9000`), **Access PIN** (default `1234`), and **Blender Directory** if Blender isn't in the default path.
 3. Click **Start Server**, then click **Open ↗** (or visit `http://<server-ip>:9000`) and unlock with your PIN.
 
@@ -54,11 +54,19 @@ python app.py
 ```
 *(Creates `workfiles/`, `plugins/`, and `wdsserver_config.json` next to `app.py` by default. Use `python app.py --nogui` for headless mode; `imageio-ffmpeg` is optional and only needed for MP4 generation.)*
 
+**Loading Plugins (Optional):**
+1. Download the `.py` plugin(s) you want from the `plugins/` folder in this GitHub repository.
+2. Copy them into:
+   - **`%APPDATA%\WDSRender\plugins`** when running from the `.exe`
+   - The **`plugins/`** folder next to `app.py` when running from Python
+   *(You can also expand **Loaded Plugins** in `WDSServer` and click **Open Folder** to open the right directory automatically.)*
+3. Click **↻ Reload**, pick the plugin from the dropdown, check **Enabled**, and configure its parameters.
+
 ---
 
 ### 2. Add Remote Worker Nodes (`WDSHelper`) — *Optional*
 **Using the executable:**
-1. Copy `WDSHelper` onto each worker PC and launch it. Like the server `.exe`, it keeps the `.exe` folder clean and stores `helper_workfiles/` and `wdshelper_config.json` in **`%APPDATA%\WDSRender`**. As with WDSServer, if you don't want the C: Drive to be used for storing files, you can change the storing path (Workfolder Path) in the WDSHelper settings.
+1. Copy `WDSHelper` onto each worker PC and launch it. Like the server `.exe`, it keeps the `.exe` folder clean and stores `helper_workfiles/` and `wdshelper_config.json` in **`%APPDATA%\WDSRender`**. As with `WDSServer`, if you don't want the `C:` drive to be used for render files, change the **Workfolder** path in `WDSHelper`.
 2. Set a **Node Name**, **Port** (default `9001`), and **Helper Password** (default `1234`).
 3. Click **Start Helper** and copy the **Connect Address** shown at the bottom (e.g. `192.168.1.50:9001`).
 4. In the **WDSRender Web Dashboard**, open **Nodes** → enter the helper's `IP:Port` and password → click **Add**.
