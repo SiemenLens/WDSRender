@@ -6038,8 +6038,24 @@ def run_launcher_gui():
             self.lbl_accent.config(text=f"Accent Color: {t['label']}")
             for sk, f in self._swatch_frames.items():
                 f.config(highlightbackground=TEXT_PRIMARY if sk == key else BORDER_SUBTLE, highlightthickness=2 if sk == key else 1, bg="#27272a" if sk == key else BG_CARD)
-            for m in self._dropdown_menus: m.config(activebackground=t["hover"])
-            for _, ent in self._entry_wraps: ent.config(insertbackground=t["light"])
+            alive_menus = []
+            for m in self._dropdown_menus:
+                try:
+                    if m.winfo_exists():
+                        m.config(activebackground=t["hover"])
+                        alive_menus.append(m)
+                except tk.TclError:
+                    pass
+            self._dropdown_menus = alive_menus
+            alive_wraps = []
+            for wrap, ent in self._entry_wraps:
+                try:
+                    if ent.winfo_exists():
+                        ent.config(insertbackground=t["light"])
+                        alive_wraps.append((wrap, ent))
+                except tk.TclError:
+                    pass
+            self._entry_wraps = alive_wraps
             self.btn_open._base_bg, self.btn_open._hover_bg = t["hover"], t["base"]
             self.btn_open.config(bg=t["hover"], activebackground=t["base"])
             if not self.server_running:
