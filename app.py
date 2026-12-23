@@ -46,6 +46,7 @@ else:
 
 app = Flask(__name__, template_folder=os.path.join(BUNDLE_DIR, "templates"))
 
+# --- CONFIGURATION ---
 HOST_BIND = "0.0.0.0"
 PORT = 9000
 DEFAULT_HELPER_PORT = 9001
@@ -61,7 +62,7 @@ CACHE_FILE = os.path.join(WORK_DIR, "queue_cache.json")
 SETTINGS_FILE = os.path.join(WORK_DIR, "server_settings.json")
 FOLDERS_FILE = os.path.join(WORK_DIR, "folders.json")
 app.secret_key = 'blender_super_secret_key_123'
-PIN_CODE = "1234"
+PIN_CODE = "4321"
 MAX_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 
 DEFAULT_UI_VISIBILITY = {
@@ -100,6 +101,7 @@ folders_list = []
 ip_prefs = {}
 folders_version = 1
 
+# --- BLENDER EXECUTABLE DISCOVERY ---
 def get_installed_blenders(custom_dir=None):
     blenders = {}
     search_dirs = []
@@ -151,6 +153,7 @@ def init_work_dir(target_dir=None):
     with open(ANALYZE_SCRIPT, "w", encoding="utf-8") as f:
         f.write(_ANALYZE_CODE)
 
+# Global State
 state_lock = threading.RLock()
 cache_write_lock = threading.Lock()
 render_worker_wakeup = threading.Event()
@@ -161,56 +164,65 @@ trash_jobs = {}
 trash_order = []
 current_render_id = None
 is_rendering = False
-active_tasks = {}
+active_tasks = {}  # task_id -> {"id", "job_id", "type", "label", "detail", "progress", "status", "error", "download_url", "updated_at", "finished_at"}
 
+# Local ("self") active execution state
 self_active_process = None
-self_persistent_session = None
+self_persistent_session = None  # {"job_id", "settings_sig", "proc", "server_sock", "conn", "log_q", "ipc_buf"}
 
+# Node Registry ("self" + helper nodes)
 nodes_registry = {}
 nodes_order = []
 
 
-_ANALYZE_CODE = """import bpy, json, sys
+# --- BLENDER SCRIPTS ---
+_ANALYZE_CODE = """import bpy, json, sys, traceback
 
-argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-target_scene = argv[0] if argv else "Default"
-scene = bpy.data.scenes[target_scene] if (target_scene != "Default" and target_scene in bpy.data.scenes) else bpy.context.scene
+try:
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    target_scene = argv[0] if argv else "Default"
+    scene = bpy.data.scenes[target_scene] if (target_scene != "Default" and target_scene in bpy.data.scenes) else bpy.context.scene
 
-if scene.render.engine == 'CYCLES':
-    samples = scene.cycles.samples
-elif hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
-    samples = scene.eevee.taa_render_samples
-else:
-    samples = 64
+    if scene.render.engine == 'CYCLES' and hasattr(scene, 'cycles'):
+        samples = scene.cycles.samples
+    elif hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
+        samples = scene.eevee.taa_render_samples
+    else:
+        samples = 64
 
-scene_cameras = {}
-scene_active_cameras = {}
-for s in bpy.data.scenes:
-    cams = [obj.name for obj in s.objects if obj.type == 'CAMERA']
-    if s.camera and s.camera.name not in cams:
-        cams.insert(0, s.camera.name)
-    scene_cameras[s.name] = cams
-    scene_active_cameras[s.name] = s.camera.name if s.camera else "Default"
+    scene_cameras = {}
+    scene_active_cameras = {}
+    for s in bpy.data.scenes:
+        cams = [obj.name for obj in s.objects if obj.type == 'CAMERA']
+        if s.camera and s.camera.name not in cams:
+            cams.insert(0, s.camera.name)
+        scene_cameras[s.name] = cams
+        scene_active_cameras[s.name] = s.camera.name if s.camera else "Default"
 
-data = {
-    "scenes": [s.name for s in bpy.data.scenes],
-    "active_scene": scene.name,
-    "scene_cameras": scene_cameras,
-    "scene_active_cameras": scene_active_cameras,
-    "active_camera": scene.camera.name if scene.camera else "Default",
-    "start_frame": scene.frame_start,
-    "end_frame": scene.frame_end,
-    "renderer": scene.render.engine,
-    "samples": samples,
-    "res_x": scene.render.resolution_x,
-    "res_y": scene.render.resolution_y
-}
-print("---ANALYZE_START---")
-print(json.dumps(data))
-print("---ANALYZE_END---")
+    data = {
+        "scenes": [s.name for s in bpy.data.scenes],
+        "active_scene": scene.name,
+        "scene_cameras": scene_cameras,
+        "scene_active_cameras": scene_active_cameras,
+        "active_camera": scene.camera.name if scene.camera else "Default",
+        "start_frame": scene.frame_start,
+        "end_frame": scene.frame_end,
+        "renderer": scene.render.engine,
+        "samples": samples,
+        "res_x": scene.render.resolution_x,
+        "res_y": scene.render.resolution_y
+    }
+    print("---ANALYZE_START---", flush=True)
+    print(json.dumps(data), flush=True)
+    print("---ANALYZE_END---", flush=True)
+except Exception:
+    print("---ANALYZE_ERROR---", flush=True)
+    print(traceback.format_exc(), flush=True)
+    sys.exit(1)
 """
 
 
+# --- HELPER FUNCTIONS ---
 _win_gpu_lock = threading.Lock()
 _win_gpu_cache = {"ts": 0.0, "refreshing": False, "gpu_load": None, "gpu_temp": None}
 
@@ -372,6 +384,7 @@ def collect_local_sysinfo():
     gpu_name = None
     gpu_found = False
 
+    # 1. NVIDIA via nvidia-smi (supports multi-GPU & full install paths)
     smi_exe = _find_nvidia_smi()
     if smi_exe:
         try:
@@ -405,6 +418,7 @@ def collect_local_sysinfo():
         except Exception:
             pass
 
+    # 2. NVIDIA fallback via pynvml if installed
     if not gpu_found:
         try:
             import pynvml
@@ -428,6 +442,7 @@ def collect_local_sysinfo():
         except Exception:
             pass
 
+    # 3. Linux AMD/Intel sysfs fallback
     if not gpu_found and platform.system() == "Linux":
         try:
             for busy_file in glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"):
@@ -444,6 +459,7 @@ def collect_local_sysinfo():
         except Exception:
             pass
 
+    # 4. Windows WMI/PerfCounter fallback for AMD/Intel/fallback GPU stats
     if platform.system() == "Windows" and (not gpu_found or gpu_temp == 0):
         win_gpu = _get_windows_gpu_sensors_cached()
         if not gpu_found and win_gpu.get("gpu_load") is not None:
@@ -556,6 +572,7 @@ def load_queue_cache():
             job["active_node_count"] = 0
             job.setdefault("live_stats", make_default_live_stats(0))
 
+            # Reconcile interrupted renders cleanly
             was_active = job["status"] in ("rendering", "queued")
             for fr in job["frames"].values():
                 if fr.get("status") == "rendering":
@@ -934,7 +951,7 @@ def _apply_server_settings_globals():
         DEFAULT_BLENDER_NAME = bname
         DEFAULT_BLENDER_CMD = AVAILABLE_BLENDERS[bname]
     if "self" in nodes_registry:
-        nodes_registry["self"]["name"] = str(server_settings.get("host_label") or "Self / Host")
+        nodes_registry["self"]["name"] = str(server_settings.get("host_label") or "Self / DAEPC-2")
 
 
 def load_server_settings(launcher_overrides=None):
@@ -942,7 +959,7 @@ def load_server_settings(launcher_overrides=None):
     defaults = {
         "pin_code": PIN_CODE,
         "site_name": "WDSRender",
-        "host_label": "Self / Host",
+        "host_label": "Self / DAEPC-2",
         "accent_color": "blue",
         "blender_name": DEFAULT_BLENDER_NAME,
         "poll_interval_ms": 2000,
@@ -1131,7 +1148,7 @@ def load_nodes_config():
 
         nodes_registry["self"] = {
             "id": "self",
-            "name": str(server_settings.get("host_label") or "Self / Host"),
+            "name": str(server_settings.get("host_label") or "Self / DAEPC-2"),
             "address": "local",
             "is_self": True,
             "enabled": self_enabled,
@@ -1269,13 +1286,16 @@ def analyze_blend(filepath, blender_cmd=None, scene_name="Default"):
     cmd_exe = blender_cmd or DEFAULT_BLENDER_CMD
     try:
         res = subprocess.run(
-            [cmd_exe, "-b", filepath, "-P", ANALYZE_SCRIPT, "--", str(scene_name)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [cmd_exe, "-b", filepath, "--python-exit-code", "1", "-P", ANALYZE_SCRIPT, "--", str(scene_name)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             **_subprocess_no_window_kwargs(),
         )
         match = re.search(r'---ANALYZE_START---\n(.*?)\n---ANALYZE_END---', res.stdout, re.DOTALL)
         if match:
             return json.loads(match.group(1))
+        tail_out = "\n".join((res.stdout or "").splitlines()[-20:])
+        tail_err = "\n".join((res.stderr or "").splitlines()[-10:])
+        print(f"[Analyze Failed] rc={res.returncode}\nSTDOUT:\n{tail_out}\nSTDERR:\n{tail_err}")
     except Exception as e:
         print(f"Analysis error: {e}")
     return None
@@ -1373,7 +1393,7 @@ def create_job(filepath, filename, analyze=True, extract_root=None, from_local=F
             "is_animation": True,
             "redirect_fon": True,
             "restart_per_frame": False,
-            "nodes": None,
+            "nodes": None,  # None => auto (all enabled for anim, self for single frame)
         },
         "progress": 0,
         "logs": "",
@@ -1630,6 +1650,7 @@ def parse_blender_line(line, live_stats):
     return frame_val, time_sec, saved
 
 
+# --- DISCORD PUBLISHING HELPERS ---
 def _run_ffmpeg_with_progress(cmd, cwd, total_frames, on_progress=None):
     proc = subprocess.Popen(
         cmd,
@@ -1795,7 +1816,7 @@ def build_discord_embed(job_snapshot, attachment_filename=None, is_image=False, 
     res_str = f"{res_x} x {res_y}"
 
     participating = [ns.get("node_name", nid) for nid, ns in job_snapshot.get("node_states", {}).items() if ns.get("frame_times") or ns.get("crashes")]
-    nodes_str = ", ".join(participating) if participating else "Self / Host"
+    nodes_str = ", ".join(participating) if participating else "Self / DAEPC-2"
     elapsed_str = format_duration_hms(job_snapshot.get("elapsed_render_sec", 0))
 
     flags = [
@@ -1882,7 +1903,7 @@ def post_discord_webhook(payload, file_path=None):
         raise RuntimeError(f"Discord HTTP {e.code}: {err_body}")
 
 
-loaded_plugins = {}
+loaded_plugins = {}  # filename -> {"module", "info", "enabled", "params": {key: val}}
 
 def load_plugins_from_dir():
     global loaded_plugins
@@ -2030,6 +2051,7 @@ def _unused_publish_job_to_discord_legacy(job_snapshot):
         append_job_log(job_id, f"\n[Discord] Publish error: {e}\n")
 
 
+# --- BLENDER SCRIPT BUILDERS (SELF NODE) ---
 def build_blender_overrides_code(job, fon_dir):
     s = job["settings"]
     scene_val = json.dumps(str(s.get("scene", "Default")))
@@ -2078,7 +2100,7 @@ if res_y != 'Default' and res_y.isdigit():
 
 device_setting = {device_val}
 gpu_engine_setting = {gpu_engine_val}
-if scene.render.engine == 'CYCLES':
+if scene.render.engine == 'CYCLES' and hasattr(scene, 'cycles'):
     scene.cycles.device = device_setting
     if device_setting == 'GPU':
         prefs = bpy.context.preferences
@@ -2203,8 +2225,18 @@ def copy_preview(sc, depsgraph):
 
 bpy.app.handlers.render_post.append(copy_preview)
 """
+    _inner = base_code + extra
+    _wrapped = (
+        "import sys, traceback\n"
+        "try:\n"
+        + "\n".join("    " + _ln for _ln in _inner.splitlines())
+        + "\nexcept Exception:\n"
+        "    print('---SCRIPT_ERROR---', flush=True)\n"
+        "    print(traceback.format_exc(), flush=True)\n"
+        "    sys.exit(1)\n"
+    )
     with open(script_path, "w", encoding="utf-8") as f:
-        f.write(base_code + extra)
+        f.write(_wrapped)
     return script_path
 
 
@@ -2281,8 +2313,18 @@ try:
 except Exception:
     pass
 """
+    _inner = base_code + loop_code
+    _wrapped = (
+        "import sys, traceback\n"
+        "try:\n"
+        + "\n".join("    " + _ln for _ln in _inner.splitlines())
+        + "\nexcept Exception:\n"
+        "    print('---SCRIPT_ERROR---', flush=True)\n"
+        "    print(traceback.format_exc(), flush=True)\n"
+        "    sys.exit(1)\n"
+    )
     with open(script_path, "w", encoding="utf-8") as f:
-        f.write(base_code + loop_code)
+        f.write(_wrapped)
     return script_path
 
 
@@ -2382,6 +2424,7 @@ def abort_node_current_frame(nid, target_job_id=None, new_status="disabled"):
         threading.Thread(target=_cancel_h, args=helper_cancel, daemon=True).start()
     render_worker_wakeup.set()
 
+# --- FRAME ACCOUNTING & COMPLETION ---
 def record_node_crash(job_id, node_id, frame, reason="Render crash or timeout"):
     with state_lock:
         job = queue_jobs.get(job_id)
@@ -2631,6 +2674,7 @@ def finalize_job_done(job_id):
         threading.Thread(target=run_plugins_hook, args=("on_render_done", snapshot), daemon=True).start()
 
 
+# --- SELF NODE EXECUTION ---
 def dispatch_self_frame(job_id, frame):
     global self_active_process, self_persistent_session
 
@@ -2697,9 +2741,9 @@ def dispatch_self_frame(job_id, frame):
                 srv.settimeout(1.0)
                 ipc_port = srv.getsockname()[1]
 
-                cmd = [target_blender_cmd, "-b", job_snap["filepath"], "--log", "render", "-P", script_path, "--",
+                cmd = [target_blender_cmd, "-b", job_snap["filepath"], "--log", "render", "--python-exit-code", "1", "-P", script_path, "--",
                        str(ipc_port)]
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **_subprocess_no_window_kwargs())
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, **_subprocess_no_window_kwargs())
                 self_active_process = proc
 
                 log_q = queue.Queue()
@@ -2747,6 +2791,11 @@ def dispatch_self_frame(job_id, frame):
                             pass
                         return
                     if proc.poll() is not None:
+                        t_read.join(timeout=1.5)
+                        while not log_q.empty():
+                            ln = log_q.get_nowait()
+                            append_node_log(job_id, "self", ln)
+                            append_job_log(job_id, ln)
                         try:
                             srv.close()
                         except Exception:
@@ -2782,6 +2831,11 @@ def dispatch_self_frame(job_id, frame):
                         if nodes_registry.get("self", {}).get("force_stopped") or queue_jobs.get(job_id, {}).get("status") not in ("rendering", "queued"):
                             break
                     if proc.poll() is not None:
+                        t_read.join(timeout=1.5)
+                        while not log_q.empty():
+                            ln = log_q.get_nowait()
+                            append_node_log(job_id, "self", ln)
+                            append_job_log(job_id, ln)
                         raise RuntimeError(f"Blender exited during startup (Code {proc.returncode})")
                     try:
                         chunk = conn.recv(4096)
@@ -2950,7 +3004,7 @@ def dispatch_self_frame(job_id, frame):
         else:
             close_self_persistent_session()
             script_path = write_self_oneshot_script(job_snap, frame, preview_dir, fon_dir)
-            cmd = [target_blender_cmd, "-b", job_snap["filepath"], "--log", "render"]
+            cmd = [target_blender_cmd, "-b", job_snap["filepath"], "--log", "render", "--python-exit-code", "1"]
             if str(s.get("scene", "Default")) != "Default" and s.get("analyzed"):
                 cmd.extend(["-S", str(s["scene"])])
             cmd.extend(["-P", script_path])
@@ -2959,7 +3013,7 @@ def dispatch_self_frame(job_id, frame):
             else:
                 cmd.extend(["--python-expr", "import bpy; bpy.ops.render.render(write_still=True)"])
 
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_subprocess_no_window_kwargs())
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **_subprocess_no_window_kwargs())
             self_active_process = proc
 
             q = queue.Queue()
@@ -3077,6 +3131,7 @@ def dispatch_self_frame(job_id, frame):
             self_active_process = None
 
 
+# --- HELPER NODE DISPATCH ---
 def dispatch_helper_frame(node_id, job_id, frame):
     with state_lock:
         node = nodes_registry.get(node_id)
@@ -3127,6 +3182,7 @@ def dispatch_helper_frame(node_id, job_id, frame):
         render_worker_wakeup.set()
 
 
+# --- BACKGROUND POLLER & DISTRIBUTED RENDER WORKER ---
 def poll_single_helper(node_snapshot):
     nid = node_snapshot["id"]
     addr = node_snapshot["address"]
@@ -3428,6 +3484,7 @@ def render_worker():
         last_tick = now
 
         try:
+            # 1. Prepare any newly queued jobs
             with state_lock:
                 unprepared_jids = [
                     jid for jid in queue_order
@@ -3439,6 +3496,7 @@ def render_worker():
             for q_jid in unprepared_jids:
                 prepare_job_for_rendering(q_jid)
 
+            # 2. Collect all active jobs (queued & prepared, or rendering) and dispatch frames
             dispatches = []
             jobs_to_finalize = []
 
@@ -3450,6 +3508,7 @@ def render_worker():
                     and queue_jobs[jid].get("prepared", False)
                 ]
 
+                # Prioritize single-frame jobs first, preserving queue_order within each group
                 single_jids = [
                     jid for jid in active_jids
                     if not queue_jobs[jid]["settings"].get("is_animation", True)
@@ -3557,6 +3616,7 @@ def render_worker():
                         if not is_anim:
                             break
 
+                # 3. Reconcile true status: only 'rendering' if >= 1 node is actually rendering a frame!
                 rendering_jids = []
                 queued_jids = []
                 for jid in active_jids:
@@ -3601,6 +3661,7 @@ def render_worker():
         render_worker_wakeup.clear()
 
 
+# --- FLASK ROUTES: UI & AUTH ---
 @app.route('/', methods=['GET', 'POST'])
 def index():
     error = None
@@ -3625,6 +3686,7 @@ def sysinfo():
     return jsonify(collect_local_sysinfo())
 
 
+# --- FLASK ROUTES: NODE MANAGEMENT ---
 @app.route('/api/nodes/add', methods=['POST'])
 @login_required
 def add_helper_node():
@@ -3778,6 +3840,7 @@ def toggle_node():
     return jsonify({"success": True})
 
 
+# --- FLASK ROUTES: HELPER CALLBACKS (NO SESSION REQUIRED) ---
 @app.route('/api/node/download_project/<job_id>', methods=['GET'])
 def node_download_project(job_id):
     with state_lock:
@@ -3916,6 +3979,7 @@ def node_frame_failed():
     return jsonify({"success": True})
 
 
+# --- FLASK ROUTES: FILE EXPLORER & JOBS ---
 @app.route('/api/browse', methods=['POST'])
 @login_required
 def browse():
@@ -4412,6 +4476,7 @@ def delete_frames():
         if not target_keys:
             return jsonify({"error": "No matching frames found to delete"}), 404
 
+        # Check if any targeted frame is currently rendering on a node
         for fk in target_keys:
             fr = frames_dict[fk]
             if fr.get("status") == "rendering" and fr.get("node_id"):
@@ -4445,6 +4510,7 @@ def delete_frames():
             fr["started_at"] = None
             fr["finished_at"] = None
 
+            # Delete rendered PNG files on host
             candidates = [
                 os.path.join(preview_dir, f"{safe_jid}_{fnum:04d}.png"),
                 os.path.join(preview_dir, f"{safe_jid}_{fnum}.png"),
@@ -4465,6 +4531,7 @@ def delete_frames():
             if ns.get("status") in ("done", "paused"):
                 ns["status"] = "idle"
 
+        # Remove stale compiled ZIP/MP4 so fresh ones can be generated
         for stale in (
             os.path.join(preview_dir, f"{safe_jid}_frames.zip"),
             os.path.join(preview_dir, f"{safe_jid}.mp4"),
@@ -5401,6 +5468,7 @@ def api_save_ip_prefs():
     return jsonify({"success": True, "ip_prefs": get_ip_prefs(ip)})
 
 
+# --- WDSSERVER TKINTER LAUNCHER & BOOTSTRAP ---
 _workers_started = False
 _flask_srv = None
 _flask_thread = None
@@ -5662,9 +5730,9 @@ def run_launcher_gui():
             cfg = self._load_launcher_cfg()
             self.var_bind_label = tk.StringVar(value=cfg.get("bind_label", "LAN + Local (All Devices)"))
             self.var_port = tk.StringVar(value=str(cfg.get("port", 9000)))
-            self.var_pin = tk.StringVar(value=str(cfg.get("pin", "1234")))
+            self.var_pin = tk.StringVar(value=str(cfg.get("pin", "4321")))
             self.var_site_name = tk.StringVar(value=cfg.get("site_name", "WDSRender"))
-            self.var_host_label = tk.StringVar(value=cfg.get("host_label", "Self / Host"))
+            self.var_host_label = tk.StringVar(value=cfg.get("host_label", "Self / DAEPC-2"))
             self.var_accent = tk.StringVar(value=cfg.get("accent_color", "blue"))
             self.var_workdir = tk.StringVar(value=cfg.get("work_dir", WORK_DIR))
             self.var_blender_dir = tk.StringVar(value=cfg.get("blender_dir", BLENDER_SEARCH_DIR))
@@ -5712,7 +5780,7 @@ def run_launcher_gui():
                 "port": self.var_port.get().strip() or "9000",
                 "pin": self.var_pin.get(),
                 "site_name": self.var_site_name.get().strip() or "WDSRender",
-                "host_label": self.var_host_label.get().strip() or "Self / Host",
+                "host_label": self.var_host_label.get().strip() or "Self / DAEPC-2",
                 "accent_color": self.var_accent.get(),
                 "work_dir": self.var_workdir.get().strip() or "./workfiles",
                 "blender_dir": self.var_blender_dir.get().strip(),
@@ -5854,6 +5922,7 @@ def run_launcher_gui():
 
             body = tk.Frame(self, bg=BG_MAIN, padx=14, pady=10); body.pack(fill="both", expand=True)
 
+            # Card 1: Network & Access
             c1, self.c1_title = self._card(body, "Network & Access Control", TEXT_MUTED)
             g1 = tk.Frame(c1, bg=BG_CARD); g1.pack(fill="x")
             g1.columnconfigure(0, weight=4); g1.columnconfigure(1, weight=1); g1.columnconfigure(2, weight=3)
@@ -5866,6 +5935,7 @@ def run_launcher_gui():
             pw, self.pin_ent = self._entry(pr, self.var_pin, 9, show="•"); pw.pack(side="left", fill="x", expand=True)
             self.btn_pin = self._btn(pr, "Show", self._toggle_pin, px=8, py=4); self.btn_pin.pack(side="left", padx=(5, 0))
 
+            # Card 2: Branding & Appearance
             c2, _ = self._card(body, "Branding & Appearance", TEXT_MUTED, "Locked on server")
             bg = tk.Frame(c2, bg=BG_CARD); bg.pack(fill="x")
             bg.columnconfigure(0, weight=1); bg.columnconfigure(1, weight=1)
@@ -5884,6 +5954,7 @@ def run_launcher_gui():
                 dot.bind("<Button-1>", lambda _, key=k: self._apply_accent_theme(key))
                 self._swatch_frames[k] = out
 
+            # Card 3: Host Paths & Detected Blenders
             c3, _ = self._card(body, "Host Paths & Startup Options", TEXT_MUTED, "Server-only")
             pg = tk.Frame(c3, bg=BG_CARD); pg.pack(fill="x", pady=(0, 6))
             pg.columnconfigure(0, weight=1); pg.columnconfigure(1, weight=1)
@@ -5914,6 +5985,7 @@ def run_launcher_gui():
             for txt, v in (("Local 'Self' Node", self.var_self_node), ("Allow Server File Explorer", self.var_server_explorer)):
                 tk.Checkbutton(orow, text=txt, variable=v, bg=BG_CARD, fg=TEXT_BODY, activebackground=BG_CARD, activeforeground=TEXT_PRIMARY, selectcolor=BG_INPUT, font=(self.ui_font, 8), highlightthickness=0, bd=0, cursor="hand2").pack(side="left", padx=(0, 10))
 
+            # Card 4: Collapsible Plugins
             self.acard = tk.Frame(body, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=7)
             self.acard.pack(fill="x", pady=(0, 7))
             ah = tk.Frame(self.acard, bg=BG_CARD, cursor="hand2"); ah.pack(fill="x")
@@ -5936,6 +6008,7 @@ def run_launcher_gui():
             self.apbox = tk.Frame(self.abody, bg=BG_INPUT, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=10, pady=7); self.apbox.pack(fill="x")
             self._render_plugin_params()
 
+            # Card 5: Server Control & Console
             c5, _ = self._card(body, "Server Control & Console", TEXT_MUTED, expand=True)
             crow = tk.Frame(c5, bg=BG_CARD); crow.pack(fill="x", pady=(0, 6))
             self.btn_start = tk.Button(crow, text="▶  START SERVER", command=self._toggle_server, bg="#2563eb", fg=TEXT_PRIMARY, activebackground="#3b82f6", activeforeground=TEXT_PRIMARY, relief="flat", bd=0, cursor="hand2", font=(self.ui_font, 9, "bold"), padx=16, pady=6)
@@ -5945,6 +6018,7 @@ def run_launcher_gui():
             self.console = tk.Text(cw, height=4, width=60, bg=BG_CONSOLE, fg=TEXT_BODY, insertbackground=TEXT_BODY, relief="flat", bd=0, font=(self.mono_font, 8), wrap="word", state="disabled")
             self.console.pack(fill="both", expand=True)
 
+            # Bottom Web Dashboard Bar
             self.dbar = tk.Frame(body, bg=BG_DASH_BAR, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=12, pady=8); self.dbar.pack(fill="x")
             ld = tk.Frame(self.dbar, bg=BG_DASH_BAR); ld.pack(side="left", fill="x", expand=True)
             self.lbl_dbadge = tk.Label(ld, text="WEB DASHBOARD", font=(self.ui_font, 8, "bold"), fg=TEXT_MUTED, bg=BG_CARD, padx=7, pady=2); self.lbl_dbadge.pack(side="left", padx=(0, 10))
@@ -6112,7 +6186,7 @@ def run_launcher_gui():
                 self.var_self_node.get(),
                 self.var_server_explorer.get(),
                 self.var_site_name.get().strip() or "WDSRender",
-                self.var_host_label.get().strip() or "Self / Host",
+                self.var_host_label.get().strip() or "Self / DAEPC-2",
                 self.var_accent.get(),
             )
             self._save_launcher_cfg()
@@ -6163,7 +6237,7 @@ def run_launcher_gui():
                 start_wds_server(
                     bip, port, self.var_pin.get(), self.var_workdir.get().strip() or "./workfiles",
                     self.var_blender_dir.get().strip(), hp, self.var_self_node.get(), self.var_server_explorer.get(),
-                    self.var_site_name.get().strip() or "WDSRender", self.var_host_label.get().strip() or "Self / Host", self.var_accent.get(),
+                    self.var_site_name.get().strip() or "WDSRender", self.var_host_label.get().strip() or "Self / DAEPC-2", self.var_accent.get(),
                 )
                 self.server_running = True
                 self.btn_start.config(text="■  STOP SERVER", bg=ROSE_HOVER, activebackground=ROSE)
@@ -6190,7 +6264,7 @@ def run_launcher_gui():
 
 if __name__ == '__main__':
     if "--nogui" in sys.argv:
-        start_wds_server(HOST_BIND, PORT, PIN_CODE, WORK_DIR, BLENDER_SEARCH_DIR, DEFAULT_HELPER_PORT, ENABLE_SELF_NODE, ALLOW_SERVER_EXPLORER, "WDSRender", "Self / Host", "blue")
+        start_wds_server(HOST_BIND, PORT, PIN_CODE, WORK_DIR, BLENDER_SEARCH_DIR, DEFAULT_HELPER_PORT, ENABLE_SELF_NODE, ALLOW_SERVER_EXPLORER, "WDSRender", "Self / DAEPC-2", "blue")
         try:
             while True:
                 time.sleep(1)
