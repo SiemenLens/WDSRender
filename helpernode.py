@@ -577,6 +577,7 @@ def upload_frame_to_master(master_url, job_id, node_id, frame, render_time_sec, 
 
 def build_overrides_code(settings, fon_dir):
     scene_val = json.dumps(str(settings.get("scene", "Default")))
+    camera_val = json.dumps(str(settings.get("camera", "Default")))
     renderer_val = json.dumps(str(settings.get("renderer", "Default")))
     res_x_val = json.dumps(str(settings.get("res_x", "Default")))
     res_y_val = json.dumps(str(settings.get("res_y", "Default")))
@@ -594,6 +595,14 @@ if target_scene != 'Default' and target_scene in bpy.data.scenes:
 else:
     scene = bpy.context.scene
 
+target_camera = {camera_val}
+if target_camera and target_camera != 'Default':
+    cam_obj = scene.objects.get(target_camera) or bpy.data.objects.get(target_camera)
+    if cam_obj and cam_obj.type == 'CAMERA':
+        scene.camera = cam_obj
+    else:
+        print("--- CAMERA OVERRIDE WARN: Camera '" + str(target_camera) + "' not found ---", flush=True)
+
 target_renderer = {renderer_val}
 if target_renderer != 'Default':
     scene.render.engine = target_renderer
@@ -607,7 +616,7 @@ if res_y != 'Default' and res_y.isdigit():
 
 device_setting = {device_val}
 gpu_engine_setting = {gpu_engine_val}
-if scene.render.engine == 'CYCLES':
+if scene.render.engine == 'CYCLES' and hasattr(scene, 'cycles'):
     scene.cycles.device = device_setting
     if device_setting == 'GPU':
         prefs = bpy.context.preferences
@@ -726,8 +735,18 @@ def copy_preview(sc, depsgraph):
 
 bpy.app.handlers.render_post.append(copy_preview)
 """
+    _inner = base_code + extra
+    _wrapped = (
+        "import sys, traceback\n"
+        "try:\n"
+        + "\n".join("    " + _ln for _ln in _inner.splitlines())
+        + "\nexcept Exception:\n"
+        "    print('---SCRIPT_ERROR---', flush=True)\n"
+        "    print(traceback.format_exc(), flush=True)\n"
+        "    sys.exit(1)\n"
+    )
     with open(script_path, "w", encoding="utf-8") as f:
-        f.write(base_code + extra)
+        f.write(_wrapped)
     return script_path
 
 
@@ -798,8 +817,18 @@ try:
 except Exception:
     pass
 """
+    _inner = base_code + loop_code
+    _wrapped = (
+        "import sys, traceback\n"
+        "try:\n"
+        + "\n".join("    " + _ln for _ln in _inner.splitlines())
+        + "\nexcept Exception:\n"
+        "    print('---SCRIPT_ERROR---', flush=True)\n"
+        "    print(traceback.format_exc(), flush=True)\n"
+        "    sys.exit(1)\n"
+    )
     with open(script_path, "w", encoding="utf-8") as f:
-        f.write(base_code + loop_code)
+        f.write(_wrapped)
     return script_path
 
 
@@ -898,8 +927,8 @@ def execute_assigned_frame(task):
                 srv.settimeout(1.0)
                 ipc_port = srv.getsockname()[1]
 
-                cmd = [blender_cmd, "-b", blend_path, "--log", "render", "-P", script_path, "--", str(ipc_port)]
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **_subprocess_no_window_kwargs())
+                cmd = [blender_cmd, "-b", blend_path, "--log", "render", "--python-exit-code", "1", "-P", script_path, "--", str(ipc_port)]
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, **_subprocess_no_window_kwargs())
 
                 log_q = queue.Queue()
                 def _reader(p, q_out):
@@ -914,7 +943,8 @@ def execute_assigned_frame(task):
                         except Exception:
                             pass
 
-                threading.Thread(target=_reader, args=(proc, log_q), daemon=True).start()
+                t_read = threading.Thread(target=_reader, args=(proc, log_q), daemon=True)
+                t_read.start()
 
                 conn = None
                 accept_deadline = time.time() + 300.0
@@ -932,6 +962,7 @@ def execute_assigned_frame(task):
                             pass
                         raise RuntimeError("Cancelled by master")
                     if proc.poll() is not None:
+                        t_read.join(timeout=1.5)
                         while not log_q.empty():
                             append_log(log_q.get_nowait())
                         try:
@@ -975,6 +1006,7 @@ def execute_assigned_frame(task):
                             pass
                         raise RuntimeError("Cancelled by master")
                     if proc.poll() is not None:
+                        t_read.join(timeout=1.5)
                         while not log_q.empty():
                             append_log(log_q.get_nowait())
                         try:
@@ -1108,13 +1140,13 @@ def execute_assigned_frame(task):
         else:
             close_persistent_session(force=True)
             script_path = write_oneshot_script(job_id, settings, frame_dir, fon_dir, preview_path)
-            cmd = [blender_cmd, "-b", blend_path, "--log", "render", "-P", script_path]
+            cmd = [blender_cmd, "-b", blend_path, "--log", "render", "--python-exit-code", "1", "-P", script_path]
             if is_anim or str(settings.get("start_frame")) != "Default":
                 cmd.extend(["-f", str(frame)])
             else:
                 cmd.extend(["--python-expr", "import bpy; bpy.ops.render.render(write_still=True)"])
 
-            oneshot_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **_subprocess_no_window_kwargs())
+            oneshot_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **_subprocess_no_window_kwargs())
             active_oneshot_proc = oneshot_proc
 
             q = queue.Queue()
